@@ -124,6 +124,28 @@ test('exact release installation preserves protected and unknown local data', t 
   assert.doesNotMatch(log, /refs\/heads|\/main/);
 });
 
+test('updater uses macOS-compatible chmod arguments and normalizes modes', t => {
+  const f = sandbox(t, 'update-bsd-chmod');
+  const realChmod = process.env.PATH?.split(path.delimiter)
+    .map(directory => path.join(directory, 'chmod'))
+    .find(file => {
+      try { fs.accessSync(file, fs.constants.X_OK); return true; }
+      catch { return false; }
+    });
+  assert.ok(realChmod, 'chmod is required');
+  executable(path.join(f.bin, 'chmod'), `
+for arg in "$@"; do
+  if [[ "$arg" == -- ]]; then exit 64; fi
+done
+exec "$REAL_CHMOD" "$@"`);
+  f.env.REAL_CHMOD = realChmod;
+  release(f);
+  const result = install(f);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.equal(fs.statSync(path.join(f.app, 'start.sh')).mode & 0o777, 0o755);
+  assert.equal(fs.statSync(path.join(f.app, 'VERSION')).mode & 0o777, 0o644);
+});
+
 test('menu selection installs a cached newer release and restarts with the new version', t => {
   const f = sandbox(t, 'menu-update');
   release(f);

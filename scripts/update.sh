@@ -166,8 +166,8 @@ update_main() {
     [[ "$version" == "$tag" ]] || { update_error 'release VERSION does not match the selected tag'; return 1; }
     for item in "${manifest[@]}"; do
         case "$item" in
-            *.sh|docker/xcode-shims/xcodebuild|docker/xcode-shims/xcrun|docker/xcode-shims/simctl) chmod 755 -- "$UPDATE_STAGE/unpack/$prefix/$item" || return 1 ;;
-            *) chmod 644 -- "$UPDATE_STAGE/unpack/$prefix/$item" || return 1 ;;
+            *.sh|docker/xcode-shims/xcodebuild|docker/xcode-shims/xcrun|docker/xcode-shims/simctl) chmod 755 "$UPDATE_STAGE/unpack/$prefix/$item" || return 1 ;;
+            *) chmod 644 "$UPDATE_STAGE/unpack/$prefix/$item" || return 1 ;;
         esac
         if [[ -f "$UPDATE_ROOT/$item" ]]; then
             case "$item" in
