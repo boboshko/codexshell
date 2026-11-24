@@ -35,6 +35,24 @@ _xcode_remove_session() {
   fi
 }
 
+_xcode_report_start_failure() {
+  local log="$1" line=''
+  [[ -f "$log" && ! -L "$log" ]] || return 0
+  IFS= read -r line < "$log" || true
+  case "$line" in
+    'Xcode: bridge startup rejected because launcher ownership changed.'|\
+    'Xcode: bridge startup rejected because the private session is invalid.'|\
+    'Xcode: bridge startup rejected because the private session overlaps a mounted path.'|\
+    'Xcode: bridge startup rejected because Xcode developer tools are unavailable.'|\
+    'Xcode: bridge startup rejected because execution bounds are invalid.'|\
+    'Xcode: bridge startup rejected because the mount map is invalid.'|\
+    'Xcode: bridge operation rejected invalid data.'|\
+    'Xcode: bridge operation failed; check prerequisites and private session data.')
+      printf '%s\n' "$line" >&2
+      ;;
+  esac
+}
+
 _xcode_finish_child() {
   local child="$1" attempts=0
   while _xcode_owned_child "$child" && (( attempts < 50 )); do
@@ -136,6 +154,7 @@ xcode_bridge_start() {
     attempts=$((attempts + 1))
   done
   if [[ ! "$port" =~ ^[0-9]+$ ]] || (( port < 1 || port > 65535 )); then
+    _xcode_report_start_failure "$session/bridge.log"
     _xcode_stop_pending
     printf '%s\n' 'Xcode: authenticated bridge startup failed; no container was launched.' >&2
     return 1

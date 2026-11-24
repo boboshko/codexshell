@@ -24,7 +24,10 @@ done
 if [[ "$server" == 1 ]]; then
   if [[ -n "\${QA_START_MARKER:-}" ]]; then printf '%s\\n%s\\n' "$$" "$session" > "$QA_START_MARKER"; fi
   sleep "\${QA_START_DELAY:-0}"
-  [[ "\${QA_FAIL_START:-0}" == 0 ]] || exit 77
+	if [[ "\${QA_FAIL_START:-0}" != 0 ]]; then
+	  printf '%s\\n' "\${QA_START_MESSAGE:-Xcode: bridge startup rejected because Xcode developer tools are unavailable.}" >&2
+	  exit 77
+	fi
 fi
 exec "$QA_REAL_PYTHON" "$@" --tool-root "$FAKE_TOOL_ROOT" --bind 127.0.0.1`);
   f.env.FAKE_TOOL_ROOT = tools;
@@ -142,4 +145,31 @@ if kill -0 "$failed_pid" 2>/dev/null; then exit 92; fi
 printf 'PRESERVED=ok\\n'`);
   assert.equal(r.status, 0, r.stderr + r.stdout);
   assert.match(r.stdout, /PRESERVED=ok/);
+  assert.match(r.stderr, /bridge startup rejected because Xcode developer tools are unavailable/);
+});
+
+test('Xcode startup diagnostics ignore arbitrary bridge log content before cleanup', t => {
+  const f = lifecycle(t);
+  f.env.QA_FAIL_START = '1';
+  f.env.QA_START_MESSAGE = 'secret-token=must-not-escape';
+  const r = bash(f, `source "$1/scripts/platform/macos/lib-xcode-bridge.sh"
+trap xcode_bridge_cleanup EXIT
+if xcode_bridge_start "$1"; then exit 91; fi
+printf 'REJECTED=ok\\n'`);
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.match(r.stdout, /REJECTED=ok/);
+  assert.doesNotMatch(r.stderr + r.stdout, /must-not-escape/);
+  assert.match(r.stderr, /authenticated bridge startup failed/);
+});
+
+test('Xcode Python bridge classifies startup rejection without exposing tool paths', t => {
+  const f = sandbox(t, 'tools-xcode-python-diagnostic');
+  const session = path.join(f.dir, 'session');
+  const missing = path.join(f.dir, 'private tool path');
+  fs.mkdirSync(session, { mode: 0o700 });
+  const r = spawnSync('python3', [path.join(f.app, 'scripts/platform/macos/xcode-bridge.py'),
+    '--session', session, '--tool-root', missing], { env: f.env, encoding: 'utf8' });
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /startup rejected because Xcode developer tools are unavailable/);
+  assert.equal(r.stderr.includes(missing), false);
 });

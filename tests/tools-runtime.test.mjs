@@ -124,4 +124,118 @@ test('AC8 enabled Xcode health succeeds before privilege drop; failed health pre
   fs.writeFileSync(f.env.ENTRY_LOG, '');
   r = bash(f, 'bash "$1/docker/entrypoint.sh"', { ...env, HEALTH_STATUS: '1' }); assert.notEqual(r.status, 0);
   log = fs.readFileSync(f.env.ENTRY_LOG, 'utf8'); assert.doesNotMatch(log, /gosu/);
+  fs.writeFileSync(f.env.ENTRY_LOG, '');
+  r = bash(f, 'bash "$1/docker/entrypoint.sh"', { ...env, CODEXSHELL_XCODE_PREFLIGHT: '1' });
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /container preflight passed/);
+  log = fs.readFileSync(f.env.ENTRY_LOG, 'utf8'); assert.match(log, /--health/); assert.doesNotMatch(log, /chown|gosu/);
+  r = bash(f, 'bash "$1/docker/entrypoint.sh"', { ...env, CODEXSHELL_XCODE: '0', CODEXSHELL_XCODE_PREFLIGHT: '1' });
+  assert.equal(r.status, 2); assert.match(r.stderr, /requires the authenticated bridge/);
+});
+
+function xcodeLaunch(t, preflightStatus) {
+  const f = sandbox(t, 'tools-xcode-preflight');
+  f.env.DOCKER_LOG = path.join(f.dir, 'docker.log');
+  f.env.XCODE_STOP_LOG = path.join(f.dir, 'xcode-stop.log');
+  f.env.MOCK_XCODE_SESSION = path.join(f.dir, 'xcode session');
+  fs.mkdirSync(f.env.MOCK_XCODE_SESSION);
+  fs.mkdirSync(path.join(f.app, 'config'));
+  fs.writeFileSync(path.join(f.app, 'config/tools.conf'), 'TOOL_XCODE=on\n');
+  fs.writeFileSync(path.join(f.app, 'config/firewall'), 'enabled\n');
+  fs.writeFileSync(path.join(f.app, 'config/folders.txt'), '');
+  executable(path.join(f.bin, 'uname'), "printf 'Darwin\\n'");
+  executable(path.join(f.bin, 'docker'), `
+{
+  printf 'CALL\\n'
+  printf '%s\\n' "$@"
+  printf 'END\\n'
+} >> "$DOCKER_LOG"
+case "\${1:-}" in
+  info) exit 0 ;;
+  image) printf 'sha256:xcode-fixture\\n' ;;
+  build) exit 0 ;;
+  run)
+    for value in "$@"; do
+      if [[ "$value" == CODEXSHELL_XCODE_PREFLIGHT=1 ]]; then
+        if [[ "\${PREFLIGHT_HANG:-0}" == 1 ]]; then exec /bin/sleep 60; fi
+        exit "$PREFLIGHT_STATUS"
+      fi
+    done
+    exit 0
+    ;;
+esac`);
+  f.env.PREFLIGHT_STATUS = String(preflightStatus);
+  f.env.PREFLIGHT_HANG = '0';
+  fs.writeFileSync(path.join(f.app, 'scripts/platform/macos/lib-xcode-bridge.sh'), `#!/usr/bin/env bash
+if ! declare -F xcode_bridge_start >/dev/null; then
+  XCODE_BRIDGE_ACTIVE=0
+  XCODE_DOCKER_ARGS=()
+fi
+xcode_bridge_start() {
+  XCODE_BRIDGE_ACTIVE=1
+  XCODE_BRIDGE_PORT=32145
+  XCODE_DOCKER_ARGS=(-v "$MOCK_XCODE_SESSION:/run/codexshell-xcode:ro" -e CODEXSHELL_XCODE=1 -e CODEXSHELL_XCODE_HOST=host.docker.internal -e CODEXSHELL_XCODE_PORT=32145)
+}
+xcode_bridge_stop() { XCODE_BRIDGE_ACTIVE=0; XCODE_BRIDGE_PORT=''; printf 'stop\\n' >> "$XCODE_STOP_LOG"; }
+xcode_bridge_cleanup() { if [[ "$XCODE_BRIDGE_ACTIVE" == 1 ]]; then xcode_bridge_stop; fi; }
+`);
+  return f;
+}
+
+function dockerCalls(file) {
+  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  const calls = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i] !== 'CALL') continue;
+    const end = lines.indexOf('END', i + 1);
+    calls.push(lines.slice(i + 1, end));
+    i = end;
+  }
+  return calls;
+}
+
+test('Xcode disposable authenticated preflight precedes the least-privilege interactive run', t => {
+  const f = xcodeLaunch(t, 0);
+  const r = start(f, '1\n0\n');
+  assert.equal(r.status, 0, r.stderr);
+  const runs = dockerCalls(f.env.DOCKER_LOG).filter(call => call[0] === 'run');
+  assert.equal(runs.length, 2, JSON.stringify(runs));
+  const [preflight, interactive] = runs;
+  assert.ok(preflight.includes('--rm')); assert.equal(preflight.includes('-it'), false);
+  assert.ok(preflight.includes('CODEXSHELL_XCODE_PREFLIGHT=1'));
+  assert.ok(preflight.includes(`${f.env.MOCK_XCODE_SESSION}:/run/codexshell-xcode:ro`));
+  assert.ok(preflight.includes('DAC_OVERRIDE')); assert.ok(preflight.includes('NET_ADMIN'));
+  assert.equal(preflight.some(value => value.includes('codexshell-home') || value.includes('/workspace')), false);
+  assert.ok(interactive.includes('-it')); assert.ok(interactive.includes('--init'));
+  assert.ok(interactive.some(value => value.includes('codexshell-home')));
+  for (const forbidden of ['--privileged', '--network', '--pid', '--userns']) assert.equal(preflight.includes(forbidden), false);
+});
+
+test('failed Xcode preflight cleans the bridge and never starts the interactive container', t => {
+  const f = xcodeLaunch(t, 71);
+  const r = start(f, '1\n\n0\n');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /container preflight failed; Codex was not launched/);
+  assert.match(r.stderr, /Privacy & Security > Local Network/);
+  const runs = dockerCalls(f.env.DOCKER_LOG).filter(call => call[0] === 'run');
+  assert.equal(runs.length, 1); assert.ok(runs[0].includes('CODEXSHELL_XCODE_PREFLIGHT=1'));
+  assert.match(fs.readFileSync(f.env.XCODE_STOP_LOG, 'utf8'), /stop/);
+});
+
+test('hung Xcode preflight has a host deadline and exact named-container cleanup', t => {
+  const f = xcodeLaunch(t, 0);
+  f.env.PREFLIGHT_HANG = '1';
+  executable(path.join(f.bin, 'sleep'), ':');
+  const started = Date.now();
+  const r = start(f, '1\n\n0\n');
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(Date.now() - started < 5000, `watchdog took ${Date.now() - started}ms`);
+  assert.match(r.stderr, /container preflight timed out and was stopped/);
+  const calls = dockerCalls(f.env.DOCKER_LOG);
+  const preflight = calls.find(call => call[0] === 'run' && call.includes('CODEXSHELL_XCODE_PREFLIGHT=1'));
+  assert.ok(preflight);
+  const nameIndex = preflight.indexOf('--name');
+  assert.match(preflight[nameIndex + 1], /^codexshell-xcode-preflight-[0-9]+-32145$/);
+  const remove = calls.find(call => call[0] === 'rm');
+  assert.deepEqual(remove, ['rm', '-f', preflight[nameIndex + 1]]);
+  assert.match(fs.readFileSync(f.env.XCODE_STOP_LOG, 'utf8'), /stop/);
 });

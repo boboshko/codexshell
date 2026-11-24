@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+case "${CODEXSHELL_XCODE_PREFLIGHT:-0}" in
+  0|1) ;;
+  *) printf 'Xcode: invalid container preflight mode.\n' >&2; exit 2 ;;
+esac
+if [[ "${CODEXSHELL_XCODE_PREFLIGHT:-0}" == 1 && "${CODEXSHELL_XCODE:-0}" != 1 ]]; then
+  printf 'Xcode: container preflight requires the authenticated bridge.\n' >&2
+  exit 2
+fi
+
 if [[ "${CODEXSHELL_XCODE:-0}" == 1 ]]; then
   export PATH="/usr/local/lib/codexshell-xcode:$PATH"
 fi
@@ -10,6 +19,10 @@ fi
 
 if [[ "${CODEXSHELL_XCODE:-0}" == 1 ]]; then
   node /usr/local/lib/codexshell-xcode/bridge-client.mjs --health || { printf 'Xcode: container cannot reach the authenticated bridge.\n' >&2; exit 1; }
+fi
+if [[ "${CODEXSHELL_XCODE_PREFLIGHT:-0}" == 1 ]]; then
+  printf 'Xcode: authenticated container preflight passed.\n'
+  exit 0
 fi
 
 if [[ "$(id -u)" == 0 ]]; then

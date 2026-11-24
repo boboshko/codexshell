@@ -30,6 +30,25 @@ class Rejected(ValueError):
     pass
 
 
+def safe_rejection(error):
+    message = str(error)
+    if message == 'launcher no longer owns bridge process':
+        return 'bridge startup rejected because launcher ownership changed.'
+    if message == 'session directory must be owned and mode 0700':
+        return 'bridge startup rejected because the private session is invalid.'
+    if message == 'private session must be outside project and mounted roots':
+        return 'bridge startup rejected because the private session overlaps a mounted path.'
+    if message == 'Xcode developer tools are unavailable':
+        return 'bridge startup rejected because Xcode developer tools are unavailable.'
+    if message == 'invalid execution bounds':
+        return 'bridge startup rejected because execution bounds are invalid.'
+    if message in ('expected absolute path', 'path traversal is not allowed',
+                   'mount roots must be existing directories and non-root container paths',
+                   'duplicate container mount root'):
+        return 'bridge startup rejected because the mount map is invalid.'
+    return 'bridge operation rejected invalid data.'
+
+
 def no_duplicates(pairs):
     result = {}
     for key, value in pairs:
@@ -529,6 +548,9 @@ def main():
             server.terminate_child()
             server.server_close()
         return 0
+    except Rejected as error:
+        print('Xcode: ' + safe_rejection(error), file=sys.stderr)
+        return 1
     except (OSError, ValueError, KeyError, TypeError, urllib.error.URLError):
         print('Xcode: bridge operation failed; check prerequisites and private session data.', file=sys.stderr)
         return 1
